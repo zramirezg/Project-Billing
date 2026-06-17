@@ -7,7 +7,7 @@ from django.urls import reverse_lazy
 from django.contrib.auth import login
 from .models import *
 from .forms import SignUpForm, BrandForm, InvoiceForm, InvoiceDetailFormSet
-from shared.mixins import StaffRequiredMixin
+from shared.mixins import StaffRequiredMixin, ExportMixin
 from shared.decorators import audit_action
 from decimal import Decimal
 
@@ -110,8 +110,71 @@ class SupplierDeleteView(LoginRequiredMixin, StaffRequiredMixin, DeleteView):
 
 
 # === PRODUCT (CBV) ===
-class ProductListView(LoginRequiredMixin, ListView):
-    model = Product; template_name = 'billing/product_list.html'; context_object_name = 'items'
+class ProductListView(LoginRequiredMixin, ExportMixin, ListView):
+    model = Product
+    template_name = 'billing/product_list.html'
+    context_object_name = 'items'
+    paginate_by = 10
+
+    # --- Export config ---
+    export_filename = 'products'
+    export_title = 'Product Listing'
+    export_headers = ['Name', 'Brand', 'Group', 'Price ($)', 'Stock', 'Status', 'Suppliers']
+
+    def get_export_row(self, obj):
+        return [
+            obj.name,
+            obj.brand.name,
+            obj.group.name,
+            float(obj.unit_price),
+            obj.stock,
+            'Active' if obj.is_active else 'Inactive',
+            ', '.join(s.name for s in obj.suppliers.all()),
+        ]
+
+    def get_queryset(self):
+        qs = Product.objects.select_related('brand', 'group').prefetch_related('suppliers')
+
+        name = self.request.GET.get('name', '').strip()
+        brand_id = self.request.GET.get('brand', '')
+        group_id = self.request.GET.get('group', '')
+        price_min = self.request.GET.get('price_min', '')
+        price_max = self.request.GET.get('price_max', '')
+        stock_min = self.request.GET.get('stock_min', '')
+        stock_max = self.request.GET.get('stock_max', '')
+        is_active = self.request.GET.get('is_active', '')
+        supplier_id = self.request.GET.get('supplier', '')
+
+        if name:
+            qs = qs.filter(name__icontains=name)
+        if brand_id:
+            qs = qs.filter(brand_id=brand_id)
+        if group_id:
+            qs = qs.filter(group_id=group_id)
+        if price_min:
+            qs = qs.filter(unit_price__gte=price_min)
+        if price_max:
+            qs = qs.filter(unit_price__lte=price_max)
+        if stock_min:
+            qs = qs.filter(stock__gte=stock_min)
+        if stock_max:
+            qs = qs.filter(stock__lte=stock_max)
+        if is_active in ('True', 'False'):
+            qs = qs.filter(is_active=(is_active == 'True'))
+        if supplier_id:
+            qs = qs.filter(suppliers__id=supplier_id).distinct()
+
+        return qs
+
+    def get_context_data(self, **kwargs):
+        ctx = super().get_context_data(**kwargs)
+        ctx['brands'] = Brand.objects.filter(is_active=True).order_by('name')
+        ctx['groups'] = ProductGroup.objects.filter(is_active=True).order_by('name')
+        ctx['suppliers'] = Supplier.objects.filter(is_active=True).order_by('name')
+        params = self.request.GET.copy()
+        params.pop('page', None)
+        ctx['query_string'] = params.urlencode()
+        return ctx
 
 class ProductCreateView(LoginRequiredMixin, CreateView):
     model = Product; fields = ['name', 'description', 'brand', 'group', 'suppliers', 'unit_price', 'stock', 'is_active']; template_name = 'billing/product_form.html'; success_url = reverse_lazy('billing:product_list')
